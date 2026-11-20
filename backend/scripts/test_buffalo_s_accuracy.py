@@ -49,9 +49,11 @@ sim_same = float(np.dot(v0, v_same))
 sim_diff = float(np.dot(v0, v3))
 gap = sim_same - sim_diff
 
-print(f"buffalo_s Results:")
-print(f"  Same person similarity:      {sim_same:.4f} (must be > {engine.default_threshold})")
-print(f"  Different person similarity: {sim_diff:.4f} (must be < {engine.default_threshold})")
-print(f"  Separation gap:              {gap:.4f} (must be > 0.30)")
-print(f"  All separation tests pass:   {sim_same > engine.default_threshold and sim_diff < engine.default_threshold and gap > 0.30}")
+print(f"buffalo_s 2-Fixture Smoke Test Results:")
+print(f"  Same person (synthetic perturbation): {sim_same:.4f} (must be > {engine.default_threshold})")
+print(f"  Different person (f0 vs f3):          {sim_diff:.4f} (must be < {engine.default_threshold})")
+print(f"  Separation gap:                       {gap:.4f} (must be > 0.30)")
+print(f"  All separation smoke tests pass:      {sim_same > engine.default_threshold and sim_diff < engine.default_threshold and gap > 0.30}")
+print("\n[NOTE] For empirical multi-identity population benchmarks measuring FAR/FRR across distinct photos,")
+print("       run: python scripts/calibrate_thresholds.py --dataset tests/data/lfw_benchmark")
 

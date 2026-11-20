@@ -2,7 +2,7 @@ from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from .models import (
     AttendanceEventType,
@@ -395,11 +395,13 @@ class RecognizeResponse(BaseModel):
 # Camera-Independent Attendance & Observations
 # ---------------------------------------------------------------------------
 
-class FaceObservation(BaseModel):
+class FaceObservationRequest(BaseModel):
     """
-    Observation schema for camera-independent attendance recognition.
+    Public observation request schema for camera-independent attendance recognition.
     observation_id serves as the idempotency key.
+    Strictly forbids client-injected vector embeddings or unknown fields.
     """
+    model_config = ConfigDict(extra="forbid")
     observation_id: str = Field(..., min_length=1, max_length=64, description="Idempotency key")
     camera_id: str = Field(..., min_length=1, max_length=36, description="Registered camera identifier")
     captured_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
@@ -407,6 +409,16 @@ class FaceObservation(BaseModel):
     image: bytes | str | None = None
     quality: float | None = None
     liveness_evidence: dict | None = None
+
+
+class FaceObservation(FaceObservationRequest):
+    """
+    Internal server-side observation model.
+    vectors is populated strictly by server-side face recognition / embedding pipelines
+    and is never accepted from public client requests.
+    """
+    model_config = ConfigDict(extra="allow")
+    vectors: list[list[float]] | None = None
 
 
 class ObservationResult(BaseModel):
@@ -498,12 +510,22 @@ class OrganizationOut(BaseModel):
     plan: str
     timezone: str
     is_active: bool
+    store_scan_snapshots: bool = False
+    store_enrollment_avatar: bool = False
     created_at: datetime
 
 
 class OrganizationUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=100)
     timezone: str | None = Field(None, min_length=1, max_length=64)
+    store_scan_snapshots: bool | None = None
+    store_enrollment_avatar: bool | None = None
+
+
+class DeviceConfigResponse(BaseModel):
+    store_scan_snapshots: bool
+    store_enrollment_avatar: bool
+    scan_retention_days: int = 7
 
 
 class AuditLogOut(BaseModel):

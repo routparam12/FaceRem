@@ -206,13 +206,22 @@ class ChallengeLivenessService(BaseLivenessService):
         from .face import get_engine
         engine = get_engine()
 
+        # Determine whether 3D pose or 2D landmarks (EAR) are required by the challenge actions
+        require_pose = any(a in ("TURN_LEFT", "TURN_RIGHT") for a in challenge.actions)
+        require_ear = "BLINK" in challenge.actions
+
         yaws = []
         ears = []
         burst_vectors = []
 
         for frame_bytes in burst_frames:
             try:
-                metrics = engine.extract_burst_metrics(frame_bytes, tracking_bbox=tracking_bbox)
+                metrics = engine.extract_burst_metrics(
+                    frame_bytes,
+                    tracking_bbox=tracking_bbox,
+                    require_pose=require_pose,
+                    require_ear=require_ear,
+                )
                 yaws.append(metrics.yaw)
                 ears.append(metrics.ear)
                 burst_vectors.append(np.asarray(metrics.vector, dtype=np.float32))
@@ -227,7 +236,9 @@ class ChallengeLivenessService(BaseLivenessService):
                 raise AppError("LIVENESS_FAILED", "Face identity shifted during challenge execution.", 422)
 
         # 2. Check requested action satisfaction
-        details = {}
+        details: dict = {
+            "burst_vectors": [b.tolist() for b in burst_vectors],
+        }
         for action in challenge.actions:
             if action == "TURN_LEFT":
                 # Significant turn left relative to min/neutral

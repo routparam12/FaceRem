@@ -109,10 +109,21 @@ class StubEngine:
 
     model_name = "stub-gray16"
     model_version = "0"
-    default_threshold = 0.62
-    default_margin = 0.05
 
-    def extract_frame_metrics(self, image_bytes: bytes) -> QualityMetrics:
+    @property
+    def default_threshold(self) -> float:
+        return get_settings().get_recognition_threshold("stub")
+
+    @property
+    def default_margin(self) -> float:
+        return get_settings().get_recognition_margin("stub")
+
+    def extract_frame_metrics(
+        self,
+        image_bytes: bytes,
+        require_pose: bool = False,
+        require_ear: bool = False,
+    ) -> QualityMetrics:
         try:
             image = Image.open(io.BytesIO(image_bytes))
             image = ImageOps.exif_transpose(image).convert("L")
@@ -157,8 +168,10 @@ class StubEngine:
         self,
         burst_bytes: bytes,
         tracking_bbox: tuple[float, float, float, float] | None = None,
+        require_pose: bool = False,
+        require_ear: bool = False,
     ) -> QualityMetrics:
-        return self.extract_frame_metrics(burst_bytes)
+        return self.extract_frame_metrics(burst_bytes, require_pose=require_pose, require_ear=require_ear)
 
     def embed(self, image_bytes: bytes, expected_pose: str | None = None) -> Embedding:
         try:
@@ -204,9 +217,15 @@ class InsightFaceEngine:
 
     model_name = "buffalo_l"
     model_version = "1"
-    default_threshold = 0.45
-    default_margin = 0.08
     _PAD_RATIO = 0.5
+
+    @property
+    def default_threshold(self) -> float:
+        return get_settings().get_recognition_threshold(self.model_name)
+
+    @property
+    def default_margin(self) -> float:
+        return get_settings().get_recognition_margin(self.model_name)
 
     def __init__(self) -> None:
         from insightface.app import FaceAnalysis
@@ -218,15 +237,59 @@ class InsightFaceEngine:
         )
         self._app.prepare(ctx_id=-1, det_size=(320, 320))
 
+    def _detect_faces_fast(
+        self,
+        img_bgr: np.ndarray,
+        det_size: tuple[int, int] = (320, 320),
+        max_num: int = 0,
+        require_pose: bool = False,
+        require_ear: bool = False,
+    ) -> list:
+        """
+        Fast-path face analysis:
+        Runs SCRFD detection and ArcFace recognition directly.
+        Executes landmark_3d_68 and landmark_2d_106 ONLY when explicitly required
+        by pose verification or eye-aspect-ratio (blink) liveness challenges.
+        """
+        det_model = self._app.models.get("detection")
+        if det_model is None:
+            return []
+        bboxes, kpss = det_model.detect(img_bgr, input_size=det_size, max_num=max_num, metric="default")
+        if bboxes.shape[0] == 0:
+            return []
+
+        from insightface.app.common import Face
+        rec_model = self._app.models.get("recognition")
+        pose_model = self._app.models.get("landmark_3d_68") if require_pose else None
+        ear_model = self._app.models.get("landmark_2d_106") if require_ear else None
+
+        faces = []
+        for i in range(bboxes.shape[0]):
+            bbox = bboxes[i, 0:4]
+            det_score = float(bboxes[i, 4])
+            kps = kpss[i] if kpss is not None else None
+            face = Face(bbox=bbox, kps=kps, det_score=det_score)
+
+            if pose_model is not None:
+                pose_model.get(img_bgr, face)
+            if ear_model is not None:
+                ear_model.get(img_bgr, face)
+            if rec_model is not None:
+                rec_model.get(img_bgr, face)
+            faces.append(face)
+        return faces
+
     def _detect(self, image: Image.Image) -> list:
         rgb = np.asarray(image)
-        # InsightFace expects contiguous BGR array
-        return self._app.get(np.ascontiguousarray(rgb[:, :, ::-1]))
+        bgr = np.ascontiguousarray(rgb[:, :, ::-1])
+        return self._detect_faces_fast(bgr, det_size=(320, 320), require_pose=True, require_ear=True)
 
     def extract_burst_metrics(
         self,
         burst_bytes: bytes,
         tracking_bbox: tuple[float, float, float, float] | None = None,
+        require_pose: bool = False,
+        require_ear: bool = False,
     ) -> QualityMetrics:
         """
         Fast-path metric extraction for burst liveness frames.
@@ -251,12 +314,28 @@ class InsightFaceEngine:
                 min(image.height, int(y2 + h * pad)),
             )
             cropped = image.crop(crop_box)
-            faces = self._detect(cropped)
+            # Downscale cropped ROI to max 224px if larger for accelerated inference
+            max_c = max(cropped.size)
+            if max_c > 224:
+                scale = 224.0 / max_c
+                c_w, c_h = int(cropped.width * scale), int(cropped.height * scale)
+                cropped_input = cropped.resize((c_w, c_h), Image.BILINEAR)
+            else:
+                cropped_input = cropped
+
+            crop_rgb = np.asarray(cropped_input)
+            crop_bgr = np.ascontiguousarray(crop_rgb[:, :, ::-1])
+            faces = self._detect_faces_fast(
+                crop_bgr,
+                det_size=(224, 224),
+                require_pose=require_pose,
+                require_ear=require_ear,
+            )
             if faces:
                 face = faces[0]
                 pose = face.pose if hasattr(face, "pose") and face.pose is not None else [0.0, 0.0, 0.0]
                 landmarks = getattr(face, "landmark_2d_106", None)
-                ear = compute_eye_aspect_ratio(landmarks)
+                ear = compute_eye_aspect_ratio(landmarks) if require_ear and landmarks is not None else None
                 vector = np.asarray(face.normed_embedding, dtype=np.float32)
                 norm = float(np.linalg.norm(vector))
                 if norm > 1e-6:
@@ -282,9 +361,23 @@ class InsightFaceEngine:
         if max(image.size) > max_dim:
             scale = max_dim / max(image.size)
             downscaled = image.resize((int(image.width * scale), int(image.height * scale)), Image.BILINEAR)
-            faces = self._detect(downscaled)
+            rgb = np.asarray(downscaled)
+            bgr = np.ascontiguousarray(rgb[:, :, ::-1])
+            faces = self._detect_faces_fast(
+                bgr,
+                det_size=(320, 320),
+                require_pose=require_pose,
+                require_ear=require_ear,
+            )
         else:
-            faces = self._detect(image)
+            rgb = np.asarray(image)
+            bgr = np.ascontiguousarray(rgb[:, :, ::-1])
+            faces = self._detect_faces_fast(
+                bgr,
+                det_size=(320, 320),
+                require_pose=require_pose,
+                require_ear=require_ear,
+            )
 
         if not faces:
             raise AppError("FACE_NOT_FOUND", "No face was detected in burst frame.", 422, reason="NO_FACE")
@@ -292,7 +385,7 @@ class InsightFaceEngine:
         face = faces[0]
         pose = face.pose if hasattr(face, "pose") and face.pose is not None else [0.0, 0.0, 0.0]
         landmarks = getattr(face, "landmark_2d_106", None)
-        ear = compute_eye_aspect_ratio(landmarks)
+        ear = compute_eye_aspect_ratio(landmarks) if require_ear and landmarks is not None else None
         vector = np.asarray(face.normed_embedding, dtype=np.float32)
         norm = float(np.linalg.norm(vector))
         if norm > 1e-6:
@@ -313,7 +406,12 @@ class InsightFaceEngine:
             bbox=None,
         )
 
-    def extract_frame_metrics(self, image_bytes: bytes) -> QualityMetrics:
+    def extract_frame_metrics(
+        self,
+        image_bytes: bytes,
+        require_pose: bool = False,
+        require_ear: bool = False,
+    ) -> QualityMetrics:
         try:
             image = Image.open(io.BytesIO(image_bytes))
             image = ImageOps.exif_transpose(image).convert("RGB")
@@ -328,11 +426,26 @@ class InsightFaceEngine:
         if brightness > 235.0:
             raise AppError("FACE_QUALITY_LOW", "Frame is overexposed.", 422, reason="TOO_BRIGHT")
 
-        # 2. Face detection
-        faces = self._detect(image)
+        # 2. Face detection via fast SCRFD
+        rgb = np.asarray(image)
+        bgr = np.ascontiguousarray(rgb[:, :, ::-1])
+        faces = self._detect_faces_fast(
+            bgr,
+            det_size=(320, 320),
+            require_pose=require_pose,
+            require_ear=require_ear,
+        )
         if not faces:
             border = int(min(image.size) * self._PAD_RATIO)
-            faces = self._detect(ImageOps.expand(image, border=border, fill=(128, 128, 128)))
+            padded = ImageOps.expand(image, border=border, fill=(128, 128, 128))
+            padded_rgb = np.asarray(padded)
+            padded_bgr = np.ascontiguousarray(padded_rgb[:, :, ::-1])
+            faces = self._detect_faces_fast(
+                padded_bgr,
+                det_size=(320, 320),
+                require_pose=require_pose,
+                require_ear=require_ear,
+            )
 
         if not faces:
             raise AppError("FACE_NOT_FOUND", "No face was detected in the frame.", 422, reason="NO_FACE")
@@ -342,8 +455,6 @@ class InsightFaceEngine:
         face = faces[0]
 
         # 3. Blur check: resolution-invariant on canonical size and face crop
-        # If background is a plain wall or out of focus, full-frame variance can be lower,
-        # but the face itself may be sharp. Check max of full-frame blur and face-crop blur.
         blur_score = compute_blur_score(image)
         bbox = face.bbox
         x1, y1 = max(0, int(bbox[0])), max(0, int(bbox[1]))
@@ -356,32 +467,41 @@ class InsightFaceEngine:
         if blur_score < 12.0:
             raise AppError("FACE_QUALITY_LOW", "Frame is too blurry.", 422, reason="BLURRY")
 
-        # 3. Size check
-        bbox = face.bbox
+        # 4. Size check
         w = int(bbox[2] - bbox[0])
         h = int(bbox[3] - bbox[1])
         if w < 50 or h < 50:
             raise AppError("FACE_QUALITY_LOW", "Face size is too small in the frame (minimum 50x50 required).", 422, reason="FACE_TOO_SMALL")
 
-        # 4. Confidence check
+        # 5. Confidence check
         det_score = float(face.det_score)
         if det_score < 0.60:
             raise AppError("FACE_QUALITY_LOW", "Face detection confidence is too low.", 422, reason="LOW_DETECTION_SCORE")
 
-        # 5. Pose angles
-        pose = face.pose if hasattr(face, "pose") and face.pose is not None else [0.0, 0.0, 0.0]
-        pitch = float(pose[0])
-        yaw = float(pose[1])
-        roll = float(pose[2])
+        # 6. Pose angles
+        if hasattr(face, "pose") and face.pose is not None:
+            pitch = float(face.pose[0])
+            yaw = float(face.pose[1])
+            roll = float(face.pose[2])
+        else:
+            # Coarse roll from 5 keypoints (kps[0]: left eye, kps[1]: right eye)
+            if face.kps is not None and len(face.kps) >= 2:
+                dy = float(face.kps[1][1] - face.kps[0][1])
+                dx = float(face.kps[1][0] - face.kps[0][0])
+                roll = float(np.degrees(np.arctan2(dy, dx)))
+            else:
+                roll = 0.0
+            pitch = 0.0
+            yaw = 0.0
 
         if abs(pitch) > 45.0 or abs(roll) > 40.0:
             raise AppError("FACE_QUALITY_LOW", "Head tilt is too extreme.", 422, reason="EXTREME_POSE")
 
-        # 6. Eye Aspect Ratio
+        # 7. Eye Aspect Ratio
         landmarks = getattr(face, "landmark_2d_106", None)
-        ear = compute_eye_aspect_ratio(landmarks)
+        ear = compute_eye_aspect_ratio(landmarks) if require_ear and landmarks is not None else None
 
-        # 7. Embedding
+        # 8. Embedding
         vector = np.asarray(face.normed_embedding, dtype=np.float32)
         norm = float(np.linalg.norm(vector))
         if norm > 1e-6:
@@ -404,7 +524,8 @@ class InsightFaceEngine:
         )
 
     def embed(self, image_bytes: bytes, expected_pose: str | None = None) -> Embedding:
-        metrics = self.extract_frame_metrics(image_bytes)
+        require_pose = expected_pose is not None
+        metrics = self.extract_frame_metrics(image_bytes, require_pose=require_pose, require_ear=False)
 
         # Classify pose by head yaw
         # In front/selfie cameras and standard photos, turning head left or right gives
@@ -475,12 +596,27 @@ class Match:
     confidence: float
 
 
-def find_best_match(db: Session, organization_id: str, vector: list[float]) -> Match | None:
+def find_best_match_multi(
+    db: Session,
+    organization_id: str,
+    vectors: list[list[float]],
+    agreement_frames: int | None = None,
+) -> Match | None:
     """
-    Organization-scoped nearest-neighbour matching using employee-level max similarity and margin rule.
-    Filters by organization BEFORE computing similarity.
+    Multi-frame agreement nearest-neighbour matching.
+    Embeds primary frame and up to two burst frames.
+    Accepts only if the same employee is top-1 in at least BURST_AGREEMENT_FRAMES
+    (default 2, or min(len(vectors), target)), and the best score passes threshold and margin.
     """
+    if not vectors:
+        return None
+
     engine = get_engine()
+    settings = get_settings()
+    threshold = match_threshold()
+    margin = match_margin()
+    target_agreement = agreement_frames if agreement_frames is not None else settings.burst_agreement_frames
+    required_count = min(len(vectors), max(1, target_agreement))
 
     # Query all active face profiles for this organization matching current engine version
     rows = db.execute(
@@ -498,60 +634,115 @@ def find_best_match(db: Session, organization_id: str, vector: list[float]) -> M
     if not rows:
         return None
 
-    query = np.asarray(vector, dtype=np.float32)
-    norm = float(np.linalg.norm(query))
-    if norm > 1e-6:
-        query = query / norm
-
-    # Group profiles by employee id to find maximum similarity across that person's embeddings
+    # Stack stored profile vectors into a single matrix for vectorized comparison
+    stored_matrix: list[np.ndarray] = []
+    profile_emp_ids: list[str] = []
     emp_map: dict[str, Employee] = {}
-    emp_scores: dict[str, float] = {}
+
+    expected_dim = len(vectors[0])
 
     for profile, employee in rows:
         stored_vec = profile.embedding_vec if profile.embedding_vec is not None else profile.embedding
-        if not stored_vec or len(stored_vec) != len(query):
+        if not stored_vec or len(stored_vec) != expected_dim:
             continue
 
         s_arr = np.asarray(stored_vec, dtype=np.float32)
         s_norm = float(np.linalg.norm(s_arr))
         if s_norm > 1e-6:
-            s_arr = s_arr / s_norm
+            stored_matrix.append(s_arr / s_norm)
+            profile_emp_ids.append(employee.id)
+            emp_map[employee.id] = employee
 
-        sim = float(np.dot(s_arr, query))
-        emp_id = employee.id
-        emp_map[emp_id] = employee
-
-        if emp_id not in emp_scores or sim > emp_scores[emp_id]:
-            emp_scores[emp_id] = sim
-
-    if not emp_scores:
+    if not stored_matrix:
         return None
 
-    # Sort employees by maximum similarity descending
-    ranked = sorted(emp_scores.items(), key=lambda kv: kv[1], reverse=True)
-    top_emp_id, top_score = ranked[0]
-    threshold = match_threshold()
-    margin = match_margin()
+    stored_mat = np.vstack(stored_matrix)  # (N_profiles, dim)
 
-    # Must exceed absolute threshold
-    if top_score < threshold:
+    # Evaluate each query vector
+    frame_results: list[dict] = []
+    for vec in vectors:
+        q = np.asarray(vec, dtype=np.float32)
+        q_norm = float(np.linalg.norm(q))
+        if q_norm > 1e-6:
+            q = q / q_norm
+
+        sims = np.dot(stored_mat, q)  # (N_profiles,)
+
+        # Aggregate maximum similarity per employee
+        emp_scores: dict[str, float] = {}
+        for idx, score in enumerate(sims):
+            eid = profile_emp_ids[idx]
+            if eid not in emp_scores or score > emp_scores[eid]:
+                emp_scores[eid] = float(score)
+
+        if not emp_scores:
+            continue
+
+        ranked = sorted(emp_scores.items(), key=lambda kv: kv[1], reverse=True)
+        top_eid, top_score = ranked[0]
+        second_score = ranked[1][1] if len(ranked) > 1 else -1.0
+        frame_margin = (top_score - second_score) if second_score >= 0 else 1.0
+
+        frame_results.append({
+            "top_eid": top_eid,
+            "top_score": top_score,
+            "second_score": second_score,
+            "margin": frame_margin,
+        })
+
+    if not frame_results:
         return None
 
-    # Margin rule: if multiple candidates, top score must separate from second best by >= margin
-    if len(ranked) > 1:
-        second_emp_id, second_score = ranked[1]
-        if (top_score - second_score) < margin:
-            logger.info(f"Margin rule rejected match: top={top_score:.3f}, second={second_score:.3f}, margin={margin}")
-            return None
+    # Vote counting across frames
+    vote_counts: dict[str, int] = {}
+    best_scores: dict[str, float] = {}
+    best_margins: dict[str, float] = {}
 
-    return Match(employee=emp_map[top_emp_id], confidence=top_score)
+    for res in frame_results:
+        eid = res["top_eid"]
+        vote_counts[eid] = vote_counts.get(eid, 0) + 1
+        if eid not in best_scores or res["top_score"] > best_scores[eid]:
+            best_scores[eid] = res["top_score"]
+        if eid not in best_margins or res["margin"] > best_margins[eid]:
+            best_margins[eid] = res["margin"]
+
+    sorted_votes = sorted(vote_counts.items(), key=lambda kv: kv[1], reverse=True)
+    winner_eid, votes = sorted_votes[0]
+
+    # Check multi-frame agreement requirement
+    if votes < required_count:
+        logger.info(
+            f"Multi-frame agreement rejected: employee {winner_eid} had {votes}/{len(frame_results)} votes "
+            f"(required {required_count})"
+        )
+        return None
+
+    winner_score = best_scores[winner_eid]
+    winner_margin = best_margins[winner_eid]
+
+    # Check threshold and margin
+    if winner_score < threshold:
+        logger.info(f"Multi-frame agreement rejected: best score {winner_score:.3f} < threshold {threshold}")
+        return None
+
+    if winner_margin < margin:
+        logger.info(f"Multi-frame agreement rejected: margin {winner_margin:.3f} < margin requirement {margin}")
+        return None
+
+    return Match(employee=emp_map[winner_eid], confidence=winner_score)
+
+
+def find_best_match(db: Session, organization_id: str, vector: list[float]) -> Match | None:
+    """
+    Organization-scoped nearest-neighbour matching using employee-level max similarity and margin rule.
+    Delegates to find_best_match_multi with single vector and 1-frame requirement.
+    """
+    return find_best_match_multi(db, organization_id, [vector], agreement_frames=1)
 
 
 def match_threshold() -> float:
-    configured = get_settings().face_match_threshold
-    return configured if configured is not None else get_engine().default_threshold
+    return get_settings().get_recognition_threshold(get_engine().model_name)
 
 
 def match_margin() -> float:
-    configured = get_settings().face_match_margin
-    return configured if configured is not None else get_engine().default_margin
+    return get_settings().get_recognition_margin(get_engine().model_name)

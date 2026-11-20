@@ -37,12 +37,15 @@ Setting `SEED_DEMO_DATA=true` seeds two organizations (`northwind` and `acme`) w
 | `JWT_ALGORITHM` | `"HS256"` | JWT signature algorithm. | Optional |
 | `ACCESS_TOKEN_MINUTES` | `30` | Access token lifetime. | Optional |
 | `REFRESH_TOKEN_DAYS` | `14` | Refresh token lifetime. | Optional |
+| `DEVICE_TOKEN_DAYS` | `365` | Kiosk device access token lifetime (default 365 days). | Optional |
 | `TOTP_ENCRYPTION_KEY` | `"dev-only-totp-encryption-key-32b!"` | 32-byte secret for AES-256-GCM encryption of TOTP keys at rest. | **Required** (>= 32 bytes; refuses default value). |
+| `STORAGE_ENCRYPTION_KEY` | `"dev-only-storage-encryption-key-32b!"` | 32-byte secret for authenticated AES encryption of stored avatars and scan photos at rest. | **Required** (>= 32 bytes; refuses default value). |
 | `REDIS_URL` | `None` | Redis connection URL for distributed rate limiting. | **Required** in production (must be reachable on startup). |
 | `FACE_ENGINE` | `"insightface"` | Face embedding engine (`"insightface"` or `"stub"`). | Must be `"insightface"` in production (`stub` is rejected). |
 | `INSIGHTFACE_MODEL_NAME` | `"buffalo_l"` | InsightFace ONNX model bundle name. | Optional |
-| `FACE_MATCH_THRESHOLD` | `None` | Cosine similarity match threshold. Uses engine default (0.45 ArcFace, 0.62 stub) if unset. | Optional |
-| `FACE_MATCH_MARGIN` | `None` | Margin requirement between best and second-best candidate (default 0.05). | Optional |
+| `RECOGNITION_THRESHOLD` | `None` | Cosine similarity match threshold. Uses model default (0.45 `buffalo_l`/`buffalo_s`, 0.62 `stub`) if unset. Alias: `FACE_MATCH_THRESHOLD`. | Optional |
+| `RECOGNITION_MARGIN` | `None` | Margin requirement between best and runner-up candidate (0.08 `buffalo_l`/`buffalo_s`, 0.05 `stub`). Alias: `FACE_MATCH_MARGIN`. | Optional |
+| `BURST_AGREEMENT_FRAMES` | `2` | Multi-frame agreement requirement: minimum number of frames where top-1 identity must match. | Optional |
 | `LIVENESS_MODE` | `"challenge"` | Anti-spoofing mode (`"disabled"`, `"challenge"`, `"passive"`, `"client_attested"`). | Must not be `"disabled"` in production. |
 | `LIVENESS_THRESHOLD` | `0.7` | Minimum liveness score for verification. | Optional |
 | `ALLOW_UNCONFIGURED_PASSIVE_LIVENESS` | `False` | Overrides production requirement for passive liveness model. | Required if passive model weights are not loaded. |
@@ -80,8 +83,8 @@ Read from `app/deps.py` and router dependencies.
   RFC 6238 TOTP secrets are encrypted at rest with AES-256-GCM using `TOTP_ENCRYPTION_KEY`. Setup (`/auth/totp/setup`) provides an `otpauth://` provisioning URI; verification (`/auth/totp/verify`) issues 8 single-use hashed recovery backup codes. In production, unconfigured admins receive a scoped `totp_setup` token that blocks all API access until 2FA is enabled.
 * **Token Refresh Rotation (`POST /api/v1/auth/refresh`):**
   Issues a new access token and burns the old refresh token. Refresh tokens are stored as SHA-256 hashes in `refresh_tokens`. Presenting an already-consumed refresh token triggers theft detection, instantly revoking all active sessions for that user.
-* **Device Credentials (`POST /api/v1/devices/enroll`):**
-  Kiosks receive a non-refreshing JWT valid for 365 days. To ensure instant revocation, `security.py:get_principal` queries the database on every device request to confirm `AttendanceDevice.status == ACTIVE` and `revoked_at IS NULL`.
+* **Device Credentials (`POST /api/v1/devices/enroll`, `/devices/rotate-token`):**
+  Kiosks receive a scoped JWT valid for `DEVICE_TOKEN_DAYS` (default 365 days). Devices can rotate credentials via `POST /api/v1/devices/rotate-token`. To ensure instant revocation, `security.py:get_principal` queries the database on every device request to confirm `AttendanceDevice.status == ACTIVE` and `revoked_at IS NULL`.
 
 ---
 
@@ -123,10 +126,10 @@ Read from `app/deps.py` and router dependencies.
 
 * **Engine:** InsightFace ArcFace (`buffalo_l`, 512-dimensional normalized embeddings).
 * **Test Stub:** Deterministic 256-dimensional grayscale descriptor for test execution without model weight downloads.
-* **Thresholds & Margin:**
-  * ArcFace default threshold: `0.45` cosine similarity.
-  * Stub default threshold: `0.62`.
-  * Margin requirement: `0.05` separation between best candidate and runner-up to prevent ambiguous matches.
+* **Thresholds, Margin & Multi-Frame Agreement (`app/config.py`):**
+  * Configured via single source of truth in `app/config.py`: `RECOGNITION_THRESHOLD` (default: 0.45 `buffalo_l`/`buffalo_s`, 0.62 `stub`), `RECOGNITION_MARGIN` (default: 0.08 `buffalo_l`/`buffalo_s`, 0.05 `stub`), and `BURST_AGREEMENT_FRAMES` (default: 2).
+  * Multi-frame agreement voting (`find_best_match_multi`): embeds the primary capture and up to 2 burst frames; accepts only if the same employee is top-1 in at least `BURST_AGREEMENT_FRAMES` of them, and best score satisfies threshold and margin.
+  * Empirical Calibration: Calibrated on 20-identity LFW benchmark (`docs/FACE_PIPELINE.md`), observing 0 false acceptances across 833 impostor pairs (95% confidence upper bound $\approx 0.36\%$ via Rule of Three $\frac{3}{N}$; evaluated on LFW celebrity photography, an optimistic benchmark rather than in-situ kiosk tablet captures). Setting threshold to 0.65 is proven to cause ~60% False Rejection Rate (FRR).
 * **Multi-Pose Enrollment:**
   `POST /api/v1/employees/{id}/face/enroll` accepts three camera frames (`front_frame`, `left_frame`, `right_frame`) and explicit `consent=true`. Each frame is evaluated for head pose, yaw, pitch, roll, blur, and lighting before generating embeddings.
 * **PostgreSQL vs SQLite:**
@@ -134,7 +137,7 @@ Read from `app/deps.py` and router dependencies.
 * **Production Startup Checks (`main.py`):**
   Startup raises `RuntimeError` if:
   1. Alembic migrations have not run (`organizations` table missing).
-  2. `APP_ENV=production` and `JWT_SECRET` or `TOTP_ENCRYPTION_KEY` are using insecure defaults or < 32 bytes.
+  2. `APP_ENV=production` and `JWT_SECRET`, `TOTP_ENCRYPTION_KEY`, or `STORAGE_ENCRYPTION_KEY` are using insecure defaults or < 32 bytes.
   3. `REDIS_URL` is missing or unreachable.
   4. `FACE_ENGINE` is set to `"stub"`.
   5. `LIVENESS_MODE` is set to `"disabled"`.
@@ -149,11 +152,11 @@ Read from `app/deps.py` and router dependencies.
 * **Biometric Templates:**
   Embeddings are stored as 512-dimensional floating-point vectors in `face_profiles`. Raw facial images from enrollment are not retained in the database.
 * **Employee Avatar Photos:**
-  The front-facing enrollment frame is saved to `storage/avatars/{org_id}/{employee_id}.jpg` and served to authenticated staff via `GET /api/v1/employees/{id}/avatar`.
+  Saved only when explicitly enabled by tenant administrator (`organizations.store_enrollment_avatar=true`, default `false`). When enabled, the front-facing enrollment frame is encrypted at rest using AES-authenticated encryption in `storage/avatars/{org_id}/{employee_id}.jpg`. Every image access is logged in `audit_logs` (`employee.avatar_viewed`). Nothing is written to disk when `false`.
 * **Rolling 7-Day Kiosk Scan Photos:**
-  Kiosk recognition events optionally save an audit frame to `storage/scans/{org_id}/{employee_id}/{timestamp}_{event_id}.jpg`.
-* **Automated Retention Purge:**
-  `storage.py:prune_scan_photos` runs automatically on each scan save, deleting any snapshot older than 7 days (`max_age_days=7`). Access to audit snapshots is restricted to tenant administrators via `/api/v1/employees/{id}/recent-scans`.
+  Saved only when explicitly enabled by tenant administrator (`organizations.store_scan_snapshots=true`, default `false`). When enabled, kiosk recognition audit frames are encrypted at rest in `storage/scans/{org_id}/{employee_id}/{timestamp}_{event_id}.jpg`. Every view is logged in `audit_logs` (`employee.scan_photo_viewed`). Nothing is written to disk when `false`.
+* **Automated Retention Purge & Migration:**
+  `storage.py:prune_scan_photos` runs automatically on each scan save, deleting any snapshot older than 7 days (`max_age_days=7`). Unencrypted legacy snapshots can be audited and encrypted or purged via `backend/scripts/migrate_snapshots.py`. Access to audit snapshots is restricted to tenant administrators via `/api/v1/employees/{id}/recent-scans`.
 
 ---
 

@@ -30,3 +30,9 @@ local.properties
 frontend/public/downloads/*.apk
 web/public/downloads/*.apk
 public/downloads/*.apk
+
+# Benchmark and testing biometric image datasets
+backend/tests/data/
+*.db-shm
+*.db-wal
+.idea/

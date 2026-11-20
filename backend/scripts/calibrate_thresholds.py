@@ -62,13 +62,15 @@ def load_dataset(dataset_dir: Path) -> dict[str, list[bytes]]:
 
 
 def compute_distributions(
-    identities: dict[str, list[bytes]]
+    identities: dict[str, list[bytes]],
+    engine: object | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """
     Computes genuine and impostor cosine similarity distributions.
     Also computes 95th percentile impostor gap for margin recommendation.
     """
-    engine = get_engine()
+    if engine is None:
+        engine = get_engine()
     identity_embeddings: dict[str, list[np.ndarray]] = {}
 
     print(f"Extracting embeddings for {len(identities)} identities...")

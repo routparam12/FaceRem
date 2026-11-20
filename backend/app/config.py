@@ -4,6 +4,20 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_DEV_SECRET = "dev-only-insecure-secret-change-me"
 DEFAULT_TOTP_KEY = "dev-only-totp-encryption-key-32b!"
+DEFAULT_STORAGE_KEY = "dev-only-storage-encryption-key-32b!"
+
+
+DEFAULT_MODEL_THRESHOLDS: dict[str, float] = {
+    "buffalo_l": 0.45,
+    "buffalo_s": 0.45,
+    "stub": 0.62,
+}
+
+DEFAULT_MODEL_MARGINS: dict[str, float] = {
+    "buffalo_l": 0.08,
+    "buffalo_s": 0.08,
+    "stub": 0.05,
+}
 
 
 class Settings(BaseSettings):
@@ -16,15 +30,41 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 30
     refresh_token_days: int = 14
+    device_token_days: int = 365
 
     totp_encryption_key: str = DEFAULT_TOTP_KEY
+    storage_encryption_key: str = DEFAULT_STORAGE_KEY
     redis_url: str | None = None
 
     face_engine: str = "insightface"
     insightface_model_name: str = "buffalo_l"
-    # Leave unset to use the active engine's own default
+
+    # Single source of truth for recognition settings per model
+    recognition_threshold: float | None = None
+    recognition_margin: float | None = None
+    burst_agreement_frames: int = 2
+
+    # Backward compatibility aliases for legacy configuration
     face_match_threshold: float | None = None
     face_match_margin: float | None = None
+
+    def get_recognition_threshold(self, model_name: str | None = None) -> float:
+        """Returns configured threshold or model-specific default."""
+        if self.recognition_threshold is not None:
+            return self.recognition_threshold
+        if self.face_match_threshold is not None:
+            return self.face_match_threshold
+        key = (model_name or self.insightface_model_name) if self.face_engine == "insightface" else "stub"
+        return DEFAULT_MODEL_THRESHOLDS.get(key, 0.45)
+
+    def get_recognition_margin(self, model_name: str | None = None) -> float:
+        """Returns configured margin or model-specific default."""
+        if self.recognition_margin is not None:
+            return self.recognition_margin
+        if self.face_match_margin is not None:
+            return self.face_match_margin
+        key = (model_name or self.insightface_model_name) if self.face_engine == "insightface" else "stub"
+        return DEFAULT_MODEL_MARGINS.get(key, 0.08)
 
     liveness_mode: str = "challenge"
     liveness_threshold: float = 0.7
@@ -72,6 +112,10 @@ def get_settings() -> Settings:
             )
         if settings.totp_encryption_key == DEFAULT_TOTP_KEY:
             raise RuntimeError("TOTP_ENCRYPTION_KEY must be set to a real value outside development.")
+        if settings.storage_encryption_key == DEFAULT_STORAGE_KEY:
+            raise RuntimeError("STORAGE_ENCRYPTION_KEY must be set to a real value outside development.")
+        if len(settings.storage_encryption_key.encode()) < MIN_SECRET_BYTES:
+            raise RuntimeError(f"STORAGE_ENCRYPTION_KEY must be at least {MIN_SECRET_BYTES} bytes.")
         if not settings.redis_url:
             raise RuntimeError("Production mode requires REDIS_URL to be configured for rate limiting.")
         if len(settings.totp_encryption_key.encode()) < MIN_SECRET_BYTES:

@@ -130,6 +130,8 @@ class Organization(Base):
     slug: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     plan: Mapped[str] = mapped_column(String(32), default="TRIAL")
     timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
+    store_scan_snapshots: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    store_enrollment_avatar: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 

@@ -44,6 +44,7 @@ from ..schemas import (
     AuditLogOut,
     DashboardResponse,
     FaceObservation,
+    FaceObservationRequest,
     LivenessChallengeResponse,
     ObservationResult,
     PinVerifyRequest,
@@ -137,8 +138,11 @@ async def recognize(
     # 2. Extract burst frames and verify liveness
     settings = get_settings()
     liveness_evidence = None
+    all_vectors: list[list[float]] = []
     if settings.liveness_mode == "disabled":
         liveness_evidence = {"passed": True, "score": 1.0, "provider": "disabled"}
+        embedding = await embed_async(image_bytes)
+        all_vectors.append(embedding.vector)
     elif challenge_id:
         burst_files = list(burst)
         if not burst_files:
@@ -154,6 +158,8 @@ async def recognize(
             burst_bytes.append(await read_image(b_file))
 
         embedding = await embed_async(image_bytes)
+        all_vectors.append(embedding.vector)
+
         liveness = get_liveness_service().verify_challenge(
             challenge_id=challenge_id or "",
             nonce=nonce or "",
@@ -163,12 +169,19 @@ async def recognize(
             primary_vector=embedding.vector,
             tracking_bbox=embedding.bbox,
         )
+        if liveness.details and "burst_vectors" in liveness.details:
+            # Multi-frame agreement: take up to 2 burst frames
+            all_vectors.extend(liveness.details["burst_vectors"][:2])
+
         get_liveness_service().verify_passive(image_bytes)
         liveness_evidence = {
             "passed": liveness.passed,
             "score": liveness.score,
             "provider": liveness.provider,
         }
+    else:
+        embedding = await embed_async(image_bytes)
+        all_vectors.append(embedding.vector)
 
     observation_id = challenge_id or str(uuid.uuid4())
     observation = FaceObservation(
@@ -177,6 +190,7 @@ async def recognize(
         captured_at=datetime.now(timezone.utc),
         image=image_bytes,
         liveness_evidence=liveness_evidence,
+        vectors=all_vectors if all_vectors else None,
     )
 
     result = await process_face_observation(
@@ -186,7 +200,8 @@ async def recognize(
         principal=principal,
     )
 
-    if result.employee_id:
+    org = db.get(Organization, organization_id)
+    if result.employee_id and org and org.store_scan_snapshots:
         try:
             save_scan_photo(
                 organization_id=organization_id,
@@ -218,12 +233,23 @@ async def recognize(
 
 @router.post("/attendance/scan", response_model=ObservationResult)
 async def scan_observation(
-    observation: FaceObservation,
+    req: FaceObservationRequest,
     principal: Principal = Depends(require_roles(*SCANNER_ROLES)),
     db: Session = Depends(get_db),
     _: Principal = Depends(tenant_scope),
 ) -> ObservationResult:
-    """Camera-independent attendance scan endpoint consuming a FaceObservation."""
+    """Camera-independent attendance scan endpoint consuming a FaceObservationRequest.
+    Strictly forbids client-injected vector embeddings."""
+    observation = FaceObservation(
+        observation_id=req.observation_id,
+        camera_id=req.camera_id,
+        captured_at=req.captured_at,
+        track_id=req.track_id,
+        image=req.image,
+        quality=req.quality,
+        liveness_evidence=req.liveness_evidence,
+        vectors=None,
+    )
     return await process_face_observation(
         db=db,
         organization_id=principal.organization_id,

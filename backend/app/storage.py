@@ -8,6 +8,8 @@ from pathlib import Path
 import os
 import shutil
 
+from .security import encrypt_storage_bytes, decrypt_storage_bytes
+
 BASE_STORAGE_DIR = Path(__file__).resolve().parent.parent / "storage"
 AVATARS_DIR = BASE_STORAGE_DIR / "avatars"
 SCANS_DIR = BASE_STORAGE_DIR / "scans"
@@ -17,21 +19,21 @@ SCANS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def save_profile_picture(organization_id: str, employee_id: str, image_bytes: bytes) -> str:
-    """Saves the enrollment front face photo as the employee's profile avatar."""
+    """Saves the enrollment front face photo as the employee's profile avatar (encrypted at rest)."""
     org_dir = AVATARS_DIR / organization_id
     org_dir.mkdir(parents=True, exist_ok=True)
     file_path = org_dir / f"{employee_id}.jpg"
     with open(file_path, "wb") as f:
-        f.write(image_bytes)
+        f.write(encrypt_storage_bytes(image_bytes))
     return str(file_path)
 
 
 def get_profile_picture(organization_id: str, employee_id: str) -> bytes | None:
-    """Retrieves the profile avatar image bytes if present."""
+    """Retrieves and decrypts the profile avatar image bytes if present."""
     file_path = AVATARS_DIR / organization_id / f"{employee_id}.jpg"
     if file_path.is_file():
         with open(file_path, "rb") as f:
-            return f.read()
+            return decrypt_storage_bytes(f.read())
     return None
 
 
@@ -61,7 +63,7 @@ def save_scan_photo(organization_id: str, employee_id: str, image_bytes: bytes, 
     file_name = f"{now_ts}_{event_id}.jpg"
     file_path = emp_dir / file_name
     with open(file_path, "wb") as f:
-        f.write(image_bytes)
+        f.write(encrypt_storage_bytes(image_bytes))
     return file_name
 
 
@@ -131,11 +133,11 @@ def list_recent_scan_photos(organization_id: str, employee_id: str, max_age_days
 
 
 def get_scan_photo(organization_id: str, employee_id: str, photo_id: str) -> bytes | None:
-    """Reads scan photo bytes safely without directory traversal."""
+    """Reads and decrypts scan photo bytes safely without directory traversal."""
     safe_name = os.path.basename(photo_id)
     file_path = SCANS_DIR / organization_id / employee_id / safe_name
     if file_path.is_file():
         with open(file_path, "rb") as f:
-            return f.read()
+            return decrypt_storage_bytes(f.read())
     return None
 

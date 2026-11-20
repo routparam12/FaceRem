@@ -19,13 +19,13 @@ FaceAttend operates on a **kiosk-first** operational model:
 | Component / Feature | Status | Details |
 | :--- | :--- | :--- |
 | **Backend API Service** | `Implemented` | FastAPI, PostgreSQL/SQLite, pgvector, Redis, JWT auth, TOTP 2FA. |
-| **Web Admin Console** | `Implemented` | Next.js 16, React 19, BFF secure cookie proxy, dashboard, employee & device management. |
-| **Android Kiosk App** | `Implemented` | Dedicated kiosk flavor, CameraX, ML Kit face detection, interactive liveness, attendance sync. |
+| **Web Admin Console** | `Implemented` | Next.js 15, React 19, BFF secure cookie proxy, dashboard, employee & device management. |
+| **Android Kiosk App** | `Partial` | Dedicated kiosk flavor, CameraX, ML Kit face detection, interactive liveness, attendance sync, app-pinned lock with online admin unlock. |
 | **Android Admin App** | `Implemented` | Dedicated admin flavor, dashboard, employee directory, 3-pose face enrollment, reports. |
 | **Biometric Engine** | `Implemented` | Multi-pose ArcFace 512-d embeddings via InsightFace, cosine distance search, quality evaluator. |
-| **Audit & Privacy** | `Implemented` | Tamper-evident audit logs, encrypted 7-day scan snapshot retention with auto-purge. |
+| **Audit & Privacy** | `Implemented` | Audit logging on sensitive ops/image views, encrypted storage at rest with optional tenant opt-in and 7-day auto-purge. |
 | **Offline Room Sync** | `Planned` | Local SQLite/Room caching and background WorkManager queue for offline kiosk check-ins. |
-| **Kiosk LockTask Pinning**| `Planned` | Android DPC / LockTask mode integration to lock kiosk hardware. |
+| **Kiosk Device-Owner DPC**| `Planned` | Full Android Device Policy Controller (DPC) provisioning for zero-escape hardware lock. |
 | **Shifts & Leave Web UI**| `Planned` | Dedicated web pages for managing custom work shifts, holidays, and leave requests. |
 
 ---
@@ -42,7 +42,7 @@ FaceRem/
 │   ├── app/              # API routers, services, models, repositories, and security
 │   ├── migrations/       # Alembic database migrations
 │   └── scripts/          # Database seeding and OpenAPI documentation generators
-├── web/                  # Next.js 16 administration console (App Router, Tailwind CSS, BFF proxy)
+├── web/                  # Next.js 15 administration console (App Router, Tailwind CSS, BFF proxy)
 └── docs/                 # Platform blueprints, API contracts, and roadmap
     ├── API.md            # Generated OpenAPI reference (100+ endpoints)
     ├── ARCHITECTURE.md   # System architecture blueprint and data models

@@ -175,11 +175,18 @@ End-to-end recognition includes: Image decode + SCRFD face detection + 5-point a
 | **TOTAL END-TO-END SCAN** | **7,888.7 ms (~7.9 s)** | **2,204.2 ms (~2.2 s)** | **3.6x speedup** |
 | **END-TO-END MEDIAN** | **7,649.9 ms** | **2,165.8 ms** | **Hits ~2.0s target** |
 
-### Accuracy Parity on Existing Face Engine Test Suite
-- **Same-Person Cosine Similarity**: `0.8447` (Default threshold is `0.45`).
-- **Different-Person Cosine Similarity**: `0.0101` (Must be `< 0.45`).
-- **Separation Daylight**: `0.8346` (Far exceeds required `0.30` margin threshold).
-- **Result**: `buffalo_s` passes 100% of biometric tests.
+### Accuracy Smoke-Test vs Population-Level Biometric Calibration
+- **2-Fixture Smoke-Test (`backend/tests/test_face_engine.py`)**:
+  - **Same-Person (Synthetic Perturbation)**: `0.8447` (Default threshold is `0.45`).
+  - **Different-Person**: `0.0101` (Must be `< 0.45`).
+  - **Separation Daylight**: `0.8346` (Exceeds required `0.30` margin threshold).
+  - *Note*: This test validates pipeline execution against affine/photometric transforms on bundled crops.
+- **Empirical Multi-Identity Benchmark (`docs/FACE_PIPELINE.md` & `backend/tests/test_biometric_accuracy.py`)**:
+  - Evaluated on 20 distinct identities (51 real photographs from LFW).
+  - **False Acceptance Rate (FAR) at 0.45**: **`0.0000%`** (0 false accepts across 833 impostor pairs on `buffalo_l`, 0 across 1,091 on `buffalo_s`).
+  - **Maximum Impostor Score**: `0.2399` (`buffalo_l`) / `0.2766` (`buffalo_s`), leaving an empirical safety margin $> 0.17$ below threshold `0.45`.
+  - **False Rejection Rate (FRR) at 0.45**: `0.0%` (`buffalo_l`) / `5.4%` (`buffalo_s`).
+  - **Note on Uncalibrated 0.65 Threshold**: An uncalibrated threshold of `0.65` falsely rejects $\sim 60\%$ of genuine users under natural capture variations. Operational default is `0.45` with margin `0.08`.
 
 ---
 

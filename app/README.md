@@ -82,9 +82,9 @@ The API URL is determined at build time:
 
 | Capability | Status | Notes |
 | :--- | :--- | :--- |
-| Unattended Locked Scan Screen | Implemented | Dedicated scanning view without navigation back-stack. |
-| Exit Protection Pill | Partial | Visual "Hold to exit" pill; admin PIN exit dialog is not configured. |
-| Android LockTask / Kiosk Mode | Planned | Android Device Policy Controller (DPC) system pinning is not configured. |
+| Unattended Locked Scan Screen | Partial | App-pinned via `startLockTask()`. Standard screen pinning alone can be escaped on unmanaged devices (e.g. by holding Back and Overview buttons simultaneously). True lockdown requires Device Policy Controller (DPC) device-owner provisioning. |
+| Admin Exit Protection | Implemented | Long-press on the kiosk indicator opens an online admin authentication dialog. Accepts only `ORGANIZATION_ADMIN` or `HR_ADMIN` from the same tenant. Token is held in memory for max 5 minutes (never persisted). Reports `KIOSK_EXIT_UNLOCK` or `KIOSK_EXIT_FAILED` to server via `POST /api/v1/devices/me/events` before stopping lock task. |
+| Dedicated Device-Owner Lockdown | Partial | Requires provisioning the app as Device Owner via ADB before enrollment: `adb shell dpm set-device-owner com.facerem.kiosk/com.facerem.core.admin.DeviceAdminReceiver` to prevent system navigation escaping. |
 | Supervised On-Kiosk Face Enrollment | Planned | Enrollment is performed exclusively from the admin app or web console. |
 
 ---

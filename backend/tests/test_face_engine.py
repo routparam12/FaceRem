@@ -100,7 +100,10 @@ def test_embeddings_are_unit_length_arcface_vectors(engine, faces):
 
 
 def test_the_same_person_matches_across_a_different_photo(engine, faces):
-    """Lighting, angle, distance and re-compression all change — the person does not."""
+    """
+    Smoke test: synthetic affine/photometric perturbation of face 0.
+    For population-level FAR/FRR on real distinct photos, see test_biometric_accuracy.py.
+    """
     original, _ = faces
     other_day = ImageEnhance.Brightness(original).enhance(0.65)
     other_day = other_day.rotate(9, expand=True, fillcolor=(128, 128, 128))
@@ -113,6 +116,7 @@ def test_the_same_person_matches_across_a_different_photo(engine, faces):
 
 
 def test_two_different_people_do_not_match(engine, faces):
+    """Smoke test: face 0 vs face 3 from t1.jpg sample image."""
     a, b = faces
     score = _similarity(engine, _jpeg(a), _jpeg(b))
     assert score < engine.default_threshold, f"different people scored {score:.3f}"

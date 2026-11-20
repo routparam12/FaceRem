@@ -84,15 +84,15 @@ def run_benchmark_for_model(model_name: str, single_face_bytes: bytes, n_runs: i
     init_ms = (time.perf_counter() - t0) * 1000
     print(f"Initialization / Cold Load: {init_ms:.1f} ms", flush=True)
 
-    # Warmup runs (discarded)
-    for w in range(n_warmup):
-        engine.embed(single_face_bytes)
-        engine.extract_burst_metrics(single_face_bytes, tracking_bbox=(20.0, 20.0, 200.0, 200.0))
-        print(f"  Warmup {w+1}/{n_warmup} done", flush=True)
-
     primary_embed = engine.embed(single_face_bytes)
     tracking_bbox = primary_embed.bbox
     primary_vec = np.asarray(primary_embed.vector, dtype=np.float32)
+
+    # Warmup runs (discarded)
+    for w in range(n_warmup):
+        engine.embed(single_face_bytes)
+        engine.extract_burst_metrics(single_face_bytes, tracking_bbox=tracking_bbox)
+        print(f"  Warmup {w+1}/{n_warmup} done", flush=True)
 
     # 1,000 candidate database for search
     n_candidates = 1000
@@ -114,42 +114,47 @@ def run_benchmark_for_model(model_name: str, single_face_bytes: bytes, n_runs: i
             print(f"  Iteration {idx+1}/{n_runs}...", flush=True)
         t_e2e_start = time.perf_counter()
 
-        # Stage 1: Embed Primary Frame (Detection + Alignment + ArcFace Recognition)
+        # Stage 1: Embed Primary Frame (Fast SCRFD Detection + ArcFace Recognition)
         t_embed_start = time.perf_counter()
         img = Image.open(io.BytesIO(single_face_bytes)).convert("RGB")
+        bgr = np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
 
         t_det_start = time.perf_counter()
-        faces = engine._detect(img)
+        det_model = engine._app.models["detection"]
+        bboxes, kpss = det_model.detect(bgr, input_size=(320, 320), max_num=0, metric="default")
+        from insightface.app.common import Face
+        face = Face(bbox=bboxes[0, 0:4], kps=kpss[0], det_score=float(bboxes[0, 4]))
         t_det_end = time.perf_counter()
 
         t_rec_start = time.perf_counter()
-        face = faces[0]
         rec_model = engine._app.models["recognition"]
-        feat = rec_model.get(np.asarray(img)[:, :, ::-1], face)
+        rec_model.get(bgr, face)
+        feat = face.normed_embedding
         feat_norm = float(np.linalg.norm(feat))
-        feat = feat / feat_norm
+        if feat_norm > 1e-6:
+            feat = feat / feat_norm
         t_rec_end = time.perf_counter()
 
         t_embed_end = time.perf_counter()
 
-        # Stage 2: 1:1,000 Vector Similarity Search
-        t_search_start = time.perf_counter()
-        sims = np.dot(candidate_db, feat)
-        best_match_idx = int(np.argmax(sims))
-        best_sim = float(sims[best_match_idx])
-        t_search_end = time.perf_counter()
-
-        # Stage 3: Burst Frame 1 Processing (Using Tracking BBox ROI)
+        # Stage 2: Burst Frame 1 Processing (Using Tracking BBox ROI)
         t_b1_start = time.perf_counter()
         m1 = engine.extract_burst_metrics(single_face_bytes, tracking_bbox=tracking_bbox)
-        sim1 = float(np.dot(feat, np.asarray(m1.vector, dtype=np.float32)))
         t_b1_end = time.perf_counter()
 
-        # Stage 4: Burst Frame 2 Processing (Using Tracking BBox ROI)
+        # Stage 3: Burst Frame 2 Processing (Using Tracking BBox ROI)
         t_b2_start = time.perf_counter()
         m2 = engine.extract_burst_metrics(single_face_bytes, tracking_bbox=tracking_bbox)
-        sim2 = float(np.dot(feat, np.asarray(m2.vector, dtype=np.float32)))
         t_b2_end = time.perf_counter()
+
+        # Stage 4: Multi-Frame Agreement 1:1,000 Search (Evaluating 3 Vectors against 1,000 enrolled profiles)
+        t_search_start = time.perf_counter()
+        v1 = np.asarray(m1.vector, dtype=np.float32)
+        v2 = np.asarray(m2.vector, dtype=np.float32)
+        query_mat = np.stack([feat, v1, v2])
+        sims = np.dot(candidate_db, query_mat.T)
+        best_matches = np.argmax(sims, axis=0)
+        t_search_end = time.perf_counter()
 
         t_e2e_end = time.perf_counter()
 
@@ -186,7 +191,7 @@ def run_benchmark_for_model(model_name: str, single_face_bytes: bytes, n_runs: i
     print(f"{'1. Primary Detection + Align':<34} | {s_det['mean']:>8.2f} | {s_det['median']:>8.2f} | {s_det['p95']:>8.2f} | {s_det['min']:>8.2f} | {s_det['max']:>8.2f}")
     print(f"{'2. Primary Embedding (ArcFace)':<34} | {s_rec['mean']:>8.2f} | {s_rec['median']:>8.2f} | {s_rec['p95']:>8.2f} | {s_rec['min']:>8.2f} | {s_rec['max']:>8.2f}")
     print(f"{'   Total Primary Embed (1+2)':<34} | {s_emb['mean']:>8.2f} | {s_emb['median']:>8.2f} | {s_emb['p95']:>8.2f} | {s_emb['min']:>8.2f} | {s_emb['max']:>8.2f}")
-    print(f"{'3. 1:1,000 Search (NumPy Dot)':<34} | {s_search['mean']:>8.2f} | {s_search['median']:>8.2f} | {s_search['p95']:>8.2f} | {s_search['min']:>8.2f} | {s_search['max']:>8.2f}")
+    print(f"{'3. Multi-Frame 1:1,000 Search':<34} | {s_search['mean']:>8.2f} | {s_search['median']:>8.2f} | {s_search['p95']:>8.2f} | {s_search['min']:>8.2f} | {s_search['max']:>8.2f}")
     print(f"{'4. Burst Frame 1 (ROI Tracking)':<34} | {s_b1['mean']:>8.2f} | {s_b1['median']:>8.2f} | {s_b1['p95']:>8.2f} | {s_b1['min']:>8.2f} | {s_b1['max']:>8.2f}")
     print(f"{'5. Burst Frame 2 (ROI Tracking)':<34} | {s_b2['mean']:>8.2f} | {s_b2['median']:>8.2f} | {s_b2['p95']:>8.2f} | {s_b2['min']:>8.2f} | {s_b2['max']:>8.2f}")
     print(f"{'   Total Liveness (4+5)':<34} | {s_live['mean']:>8.2f} | {s_live['median']:>8.2f} | {s_live['p95']:>8.2f} | {s_live['min']:>8.2f} | {s_live['max']:>8.2f}")
@@ -263,7 +268,7 @@ def main():
     print(f"{'Primary Face Detection':<30} | {res_l['det']['mean']:<22.2f} | {res_s['det']['mean']:<22.2f}")
     print(f"{'Primary ArcFace Embedding':<30} | {res_l['rec']['mean']:<22.2f} | {res_s['rec']['mean']:<22.2f}")
     print(f"{'Total Primary Embed':<30} | {res_l['emb']['mean']:<22.2f} | {res_s['emb']['mean']:<22.2f}")
-    print(f"{'1:1,000 Candidate Search':<30} | {res_l['search']['mean']:<22.2f} | {res_s['search']['mean']:<22.2f}")
+    print(f"{'Multi-Frame 1:1,000 Search':<30} | {res_l['search']['mean']:<22.2f} | {res_s['search']['mean']:<22.2f}")
     print(f"{'Burst Frame 1 ROI Liveness':<30} | {res_l['b1']['mean']:<22.2f} | {res_s['b1']['mean']:<22.2f}")
     print(f"{'Burst Frame 2 ROI Liveness':<30} | {res_l['b2']['mean']:<22.2f} | {res_s['b2']['mean']:<22.2f}")
     print(f"{'Total Burst Liveness':<30} | {res_l['live']['mean']:<22.2f} | {res_s['live']['mean']:<22.2f}")

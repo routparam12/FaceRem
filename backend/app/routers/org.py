@@ -356,6 +356,8 @@ def get_organization(
         plan=org.plan,
         timezone=org.timezone,
         is_active=org.is_active,
+        store_scan_snapshots=org.store_scan_snapshots,
+        store_enrollment_avatar=org.store_enrollment_avatar,
         created_at=org.created_at,
     )
 
@@ -384,6 +386,12 @@ def update_organization(
     if payload.name is not None:
         org.name = payload.name.strip()
 
+    if payload.store_scan_snapshots is not None:
+        org.store_scan_snapshots = payload.store_scan_snapshots
+
+    if payload.store_enrollment_avatar is not None:
+        org.store_enrollment_avatar = payload.store_enrollment_avatar
+
     record_audit(
         db,
         action="organization.updated",
@@ -400,5 +408,7 @@ def update_organization(
         plan=org.plan,
         timezone=org.timezone,
         is_active=org.is_active,
+        store_scan_snapshots=org.store_scan_snapshots,
+        store_enrollment_avatar=org.store_enrollment_avatar,
         created_at=org.created_at,
     )

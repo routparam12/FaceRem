@@ -7,7 +7,7 @@ This document captures the end-to-end architectural blueprint, system design, da
 ## 1. High-Level Platform Architecture
 
 ```text
-Android Kiosk / Admin App          Web Console (Next.js 16)
+Android Kiosk / Admin App          Web Console (Next.js 15)
         |                                     |
         | (HTTPS / Bearer token)              | (HTTPS / httpOnly cookies)
         v                                     v
@@ -27,13 +27,13 @@ Android Kiosk / Admin App          Web Console (Next.js 16)
 | Component | Status | Details |
 | :--- | :--- | :--- |
 | **Backend API** | `Implemented` | FastAPI, SQLAlchemy 2.0, multi-tenant RBAC, vector similarity search. |
-| **Web Console** | `Implemented` | Next.js 16 App Router, BFF secure proxy, Tailwind CSS, liquid-glass UI. |
-| **Android Kiosk Flavor** | `Implemented` | CameraX, ML Kit face detection, interactive liveness, attendance check-in/out. |
+| **Web Console** | `Implemented` | Next.js 15 App Router, BFF secure proxy, Tailwind CSS, liquid-glass UI. |
+| **Android Kiosk Flavor** | `Partial` | CameraX, ML Kit face detection, interactive liveness, attendance check-in/out. Lock-task mode uses app-pinning with online admin authentication exit; true lockdown requires DPC device-owner provisioning (`adb shell dpm set-device-owner com.facerem.kiosk/com.facerem.core.admin.DeviceAdminReceiver`) to prevent hardware navigation escaping. |
 | **Android Admin Flavor** | `Implemented` | Dashboard, employee management, 3-pose face enrollment, reports, settings. |
 | **PostgreSQL + pgvector** | `Implemented` | Production database with pgvector cosine distance indexing (`<=>`). |
 | **Redis Cache** | `Implemented` | Nonce storage for liveness challenges, token revocation, rate limiting. |
 | **Edge IP Camera Daemon** | `Planned` | Standalone edge daemon for RTSP camera stream attendance ingestion. |
-| **Docker / docker-compose**| `Planned` | Production container manifests and compose orchestrations. |
+| **Docker / docker-compose**| `Implemented` | Production container manifests and compose orchestrations with pgvector & Redis. |
 
 ---
 
@@ -65,17 +65,22 @@ The platform uses SQLAlchemy declarative models with PostgreSQL (or SQLite in lo
 | `branches` | `Implemented` | Physical office or work locations. |
 | `shifts` | `Implemented` | Work schedule timings, grace periods, and late thresholds. |
 | `attendance_devices` | `Implemented` | Kiosk hardware pairings, public keys, and heartbeat status. |
-| `device_enrollment_tokens` | `Implemented` | 6-character, 10-minute pairing codes for kiosk registration. |
-| `device_events` | `Implemented` | Telemetry, battery, offline events, and network status logs. |
+| `device_enrollment_codes` | `Implemented` | 8-character, 15-minute single-use pairing codes for kiosk registration. |
+| `cameras` | `Implemented` | Registered camera streams with directionality and assurance levels. |
 | `face_profiles` | `Implemented` | 512-dimension ArcFace embeddings, multi-pose references, consent timestamp. |
 | `attendance_records` | `Implemented` | Authoritative check-in/check-out logs with confidence score and lateness. |
 | `attendance_events` | `Implemented` | Intermediate scan events (PROVISIONAL, CONFIRMED, REJECTED). |
-| `face_scan_snapshots` | `Implemented` | Encrypted 7-day audit images captured during kiosk scans. |
 | `audit_logs` | `Implemented` | Immutable trail of administrative actions. |
 | `refresh_tokens` | `Implemented` | Hashed refresh tokens with family rotation and revocation tracking. |
 | `holidays` | `Planned` | Calendar holidays per organization or branch. |
 | `leave_requests` | `Planned` | Employee time-off requests and approvals. |
 | `subscriptions` | `Planned` | Stripe/Razorpay billing, tier quotas, and plan enforcement. |
+
+> [!NOTE]
+> **Biometric & Audit Photo Storage**:
+> Rather than storing binary blobs in the relational database, images are stored on the server filesystem encrypted at rest using AES-authenticated encryption (`security.py`) only when explicitly enabled per tenant (both default to `false`; nothing is stored when `false`):
+> - `storage/avatars/<org_id>/<employee_id>.jpg`: Employee enrollment front photo (stored only if `organizations.store_enrollment_avatar=true`; access logged in `audit_logs`).
+> - `storage/scans/<org_id>/<employee_id>/<timestamp>_<event_id>.jpg`: Kiosk attendance scan photos (stored only if `organizations.store_scan_snapshots=true`; access logged in `audit_logs`; automatic rolling 7-day retention pruning).
 
 ---
 
@@ -102,11 +107,16 @@ Kiosk CameraX stream -> ML Kit Face Detection -> Stable face lock
   -> Frame burst capture -> POST /api/v1/attendance/recognize (Device JWT)
   -> Backend InsightFace: extract embedding from best frame
   -> Organization-scoped pgvector cosine similarity search (<=>)
-  -> Threshold checks: match score >= 0.65, margin >= 0.10
+  -> Threshold checks: match score >= 0.45, margin >= 0.08 (ArcFace defaults; 0.62 / 0.05 for stub)
   -> Shift & lateness evaluation -> Record AttendanceRecord
   -> Return match result (Employee name, direction, late status)
   -> Kiosk cooldown timer prevents duplicate double-scans
 ```
+
+> [!NOTE]
+> **Threshold Calibration & Strictness**:
+> The operational threshold is calibrated at `0.45` with a margin of `0.08` for ArcFace (`buffalo_l` and `buffalo_s`).
+> Setting an uncalibrated threshold of `0.65` falsely rejects $> 59\%$ of genuine users under varying angles and lighting conditions (as empirically verified in `docs/FACE_PIPELINE.md`). At `0.45`, zero false acceptances were observed across 833 impostor pairs on `buffalo_l` (95% confidence upper bound $\approx 0.36\%$ via Rule of Three $\frac{3}{N}$; evaluated on LFW celebrity photography, an optimistic benchmark rather than in-situ kiosk tablet captures), and the margin rule prevents false matches on near-ties.
 
 ---
 
@@ -132,7 +142,7 @@ app/
 
 ## 6. Web Architecture (Next.js Console)
 
-- Built with Next.js 16 (App Router), React 19, and Tailwind CSS.
+- Built with Next.js 15 (App Router), React 19, and Tailwind CSS.
 - **BFF Security Proxy**: All browser network calls go to `/api/proxy/*`.
 - JWT access tokens and refresh tokens are stored in `httpOnly`, `SameSite=Lax`, and `Secure` cookies.
 - Browser JavaScript never reads or stores authorization tokens.

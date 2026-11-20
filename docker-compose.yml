@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: faceattend-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: faceattend
+      POSTGRES_USER: faceattend
+      POSTGRES_PASSWORD: faceattend_secret_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U faceattend -d faceattend"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: faceattend-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: faceattend-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://faceattend:faceattend_secret_password@postgres:5432/faceattend
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: production-secret-key-that-is-at-least-32-bytes-long!
+      TOTP_ENCRYPTION_KEY: production-totp-encryption-key-32b!
+      FACE_ENGINE: insightface
+      INSIGHTFACE_MODEL_NAME: buffalo_s
+      RECOGNITION_THRESHOLD: 0.45
+      RECOGNITION_MARGIN: 0.08
+      BURST_AGREEMENT_FRAMES: 2
+      LIVENESS_MODE: challenge
+      ALLOW_UNCONFIGURED_PASSIVE_LIVENESS: "true"
+      ALLOW_LEGACY_KIOSK_LOGIN: "false"
+      SEED_DEMO_DATA: "true"
+    volumes:
+      - backend_storage:/app/storage
+      - insightface_models:/root/.insightface
+    ports:
+      - "8000:8000"
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: faceattend-web
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      API_BASE_URL: http://backend:8000
+      COOKIE_SECURE: "false"
+      NEXT_PUBLIC_DEMO_MODE: "false"
+      NEXT_PUBLIC_ENABLE_WEB_SCANNER: "true"
+    ports:
+      - "3000:3000"
+
+volumes:
+  postgres_data:
+  redis_data:
+  backend_storage:
+  insightface_models:

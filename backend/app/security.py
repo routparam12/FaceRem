@@ -62,12 +62,35 @@ def _fernet() -> Fernet:
     return Fernet(derived)
 
 
+def _storage_fernet() -> Fernet:
+    key = get_settings().storage_encryption_key
+    derived = base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest())
+    return Fernet(derived)
+
+
 def encrypt_totp_secret(secret: str) -> str:
     return _fernet().encrypt(secret.encode()).decode()
 
 
 def decrypt_totp_secret(encrypted: str) -> str:
     return _fernet().decrypt(encrypted.encode()).decode()
+
+
+def encrypt_storage_bytes(data: bytes) -> bytes:
+    """Encrypts image files at rest using AES-128-CBC + HMAC-SHA256 authenticated encryption."""
+    return _storage_fernet().encrypt(data)
+
+
+def decrypt_storage_bytes(encrypted: bytes) -> bytes:
+    """Decrypts image files from storage, falling back to raw bytes for unencrypted legacy files."""
+    try:
+        return _storage_fernet().decrypt(encrypted)
+    except Exception:
+        # Fallback to totp key in case file was encrypted before storage key split
+        try:
+            return _fernet().decrypt(encrypted)
+        except Exception:
+            return encrypted
 
 
 def _issue(subject: str, token_type: str, expires: timedelta, **claims) -> str:
@@ -96,7 +119,7 @@ def create_device_access_token(device: AttendanceDevice) -> str:
     return _issue(
         device.id,
         "device_access",
-        timedelta(days=365),
+        timedelta(days=get_settings().device_token_days),
         org=device.organization_id,
         role=Role.ATTENDANCE_DEVICE.value,
         device_id=device.id,

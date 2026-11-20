@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .routers import attendance, auth, devices, employees, org, reports, users
-from .config import get_settings
+from .config import DEFAULT_STORAGE_KEY, get_settings
 from .db import SessionLocal, engine
 from .security import AppError
 from .seed import seed_demo_data
@@ -37,6 +37,8 @@ def _assert_production_requirements() -> None:
         raise RuntimeError(
             "Production mode requires REDIS_URL to be configured for distributed rate limiting."
         )
+    if settings.storage_encryption_key == DEFAULT_STORAGE_KEY:
+        raise RuntimeError("STORAGE_ENCRYPTION_KEY must be set to a real value outside development.")
     try:
         import redis
         client = redis.Redis.from_url(settings.redis_url, socket_timeout=2)

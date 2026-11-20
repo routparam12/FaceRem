@@ -20,6 +20,7 @@ from ..models import (
     DeviceEnrollmentCode,
     DeviceMode,
     DeviceStatus,
+    Organization,
     Role,
 )
 from ..rate_limiter import check_rate_limit
@@ -28,6 +29,7 @@ from ..schemas import (
     CameraCreate,
     CameraOut,
     CameraUpdate,
+    DeviceConfigResponse,
     DeviceEnrollRequest,
     DeviceEnrollResponse,
     DeviceEnrollmentCodeRequest,
@@ -224,6 +226,39 @@ def enroll_device(
     )
 
 
+@router.post("/devices/rotate-token", response_model=DeviceEnrollResponse)
+def rotate_device_token(
+    request: Request,
+    principal: Principal = Depends(require_roles(Role.ATTENDANCE_DEVICE)),
+    db: Session = Depends(get_db),
+    _: Principal = Depends(tenant_scope),
+) -> DeviceEnrollResponse:
+    """Rotates credentials for an active attendance device and updates last_seen timestamp."""
+    device_id = principal.device_id or principal.user_id
+    device = db.get(AttendanceDevice, device_id)
+    if not device or device.status != DeviceStatus.ACTIVE or device.revoked_at is not None:
+        raise AppError("DEVICE_REVOKED", "This device has been revoked or is not active.", 401)
+
+    new_token = create_device_access_token(device)
+    device.last_seen_at = datetime.now(timezone.utc)
+    record_audit(
+        db,
+        action="device.token_rotated",
+        organization_id=device.organization_id,
+        target_type="device",
+        target_id=device.id,
+        request=request,
+    )
+    db.commit()
+    return DeviceEnrollResponse(
+        device_id=device.id,
+        name=device.name,
+        mode=device.mode,
+        access_token=new_token,
+        token_type="bearer",
+    )
+
+
 @router.post("/devices/me/events", response_model=DeviceEventResponse)
 def record_device_event(
     payload: DeviceEventRequest,
@@ -250,6 +285,23 @@ def record_device_event(
     db.commit()
 
     return DeviceEventResponse(status="recorded", event_type=payload.event_type)
+
+
+@router.get("/devices/me/config", response_model=DeviceConfigResponse)
+def get_device_config(
+    principal: Principal = Depends(require_roles(Role.ATTENDANCE_DEVICE)),
+    db: Session = Depends(get_db),
+    _: Principal = Depends(tenant_scope),
+) -> DeviceConfigResponse:
+    """Returns organizational configuration and privacy retention settings for the calling kiosk device."""
+    org = db.get(Organization, principal.organization_id)
+    if org is None:
+        raise AppError("NOT_FOUND", "Organization not found.", 404)
+    return DeviceConfigResponse(
+        store_scan_snapshots=org.store_scan_snapshots,
+        store_enrollment_avatar=org.store_enrollment_avatar,
+        scan_retention_days=7,
+    )
 
 
 @router.get("/devices", response_model=list[AttendanceDeviceOut])

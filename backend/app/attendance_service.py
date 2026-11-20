@@ -25,7 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
-from .face import embed_async, find_best_match, get_engine
+from .face import embed_async, find_best_match, find_best_match_multi, get_engine
 from .liveness import LivenessResult, get_liveness_service
 from .models import (
     AttendanceDevice,
@@ -329,22 +329,25 @@ async def process_face_observation(
     if not allowed:
         raise AppError("LIVENESS_FAILED", "Liveness verification failed or required for camera.", 422)
 
-    # 4. Face Recognition Matching
-    if observation.image is None:
-        raise AppError("INVALID_OBSERVATION", "Face observation must include image bytes.", 422)
-
-    if isinstance(observation.image, bytes):
-        image_bytes = observation.image
-    elif isinstance(observation.image, str):
-        import base64
-        try:
-            image_bytes = base64.b64decode(observation.image)
-        except Exception:
-            image_bytes = observation.image.encode()
+    # 4. Face Recognition Matching (Multi-Frame Agreement if vectors provided)
+    if observation.vectors:
+        match = find_best_match_multi(db, organization_id, observation.vectors)
     else:
-        image_bytes = bytes(observation.image)
-    embedding = await embed_async(image_bytes)
-    match = find_best_match(db, organization_id, embedding.vector)
+        if observation.image is None:
+            raise AppError("INVALID_OBSERVATION", "Face observation must include image bytes.", 422)
+
+        if isinstance(observation.image, bytes):
+            image_bytes = observation.image
+        elif isinstance(observation.image, str):
+            import base64
+            try:
+                image_bytes = base64.b64decode(observation.image)
+            except Exception:
+                image_bytes = observation.image.encode()
+        else:
+            image_bytes = bytes(observation.image)
+        embedding = await embed_async(image_bytes)
+        match = find_best_match(db, organization_id, embedding.vector)
 
     if match is None:
         record_audit(

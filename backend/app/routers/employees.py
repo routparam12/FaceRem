@@ -24,7 +24,7 @@ from ..deps import (
     revoke_active_face_profiles,
 )
 from ..face import embed_async, get_engine
-from ..models import Branch, Department, Employee, FaceProfile, Shift
+from ..models import Branch, Department, Employee, FaceProfile, Organization, Shift
 from ..schemas import EmployeeCreate, EmployeeOut, EmployeeUpdate, EnrollResponse, SetPinRequest
 from ..security import AppError, Principal, hash_password, record_audit, require_roles, tenant_scope
 from ..storage import (
@@ -475,7 +475,8 @@ async def enroll_face(
     )
     db.commit()
 
-    if front_image_bytes:
+    org = db.get(Organization, employee.organization_id)
+    if front_image_bytes and org and org.store_enrollment_avatar:
         save_profile_picture(employee.organization_id, employee.id, front_image_bytes)
 
     avg_quality = float(sum(p.quality_score for p in new_profiles) / len(new_profiles))
@@ -530,6 +531,7 @@ def revoke_face(
 @router.get("/employees/{employee_id}/avatar")
 def get_employee_avatar(
     employee_id: str,
+    request: Request,
     principal: Principal = Depends(require_roles(*VIEWER_ROLES)),
     db: Session = Depends(get_db),
     _: Principal = Depends(tenant_scope),
@@ -539,6 +541,15 @@ def get_employee_avatar(
     img_bytes = get_profile_picture(employee.organization_id, employee.id)
     if not img_bytes:
         raise AppError("NOT_FOUND", "Profile photo not found.", 404)
+    record_audit(
+        db,
+        action="employee.avatar_viewed",
+        principal=principal,
+        target_type="employee",
+        target_id=employee.id,
+        request=request,
+    )
+    db.commit()
     return Response(content=img_bytes, media_type="image/jpeg")
 
 
@@ -558,6 +569,7 @@ def get_recent_scans(
 def get_recent_scan_photo(
     employee_id: str,
     photo_id: str,
+    request: Request,
     principal: Principal = Depends(require_roles(*STAFF_ROLES)),
     db: Session = Depends(get_db),
     _: Principal = Depends(tenant_scope),
@@ -567,4 +579,14 @@ def get_recent_scan_photo(
     img_bytes = get_scan_photo(employee.organization_id, employee.id, photo_id)
     if not img_bytes:
         raise AppError("NOT_FOUND", "Scan photo not found or has expired past 7 days.", 404)
+    record_audit(
+        db,
+        action="employee.scan_photo_viewed",
+        principal=principal,
+        target_type="employee",
+        target_id=employee.id,
+        request=request,
+        photo_id=photo_id,
+    )
+    db.commit()
     return Response(content=img_bytes, media_type="image/jpeg")
