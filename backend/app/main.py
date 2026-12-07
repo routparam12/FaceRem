@@ -37,8 +37,6 @@ def _assert_production_requirements() -> None:
         raise RuntimeError(
             "Production mode requires REDIS_URL to be configured for distributed rate limiting."
         )
-    if settings.storage_encryption_key == DEFAULT_STORAGE_KEY:
-        raise RuntimeError("STORAGE_ENCRYPTION_KEY must be set to a real value outside development.")
     try:
         import redis
         client = redis.Redis.from_url(settings.redis_url, socket_timeout=2)
@@ -55,6 +53,8 @@ def _assert_production_requirements() -> None:
         raise RuntimeError(
             "Production mode requires a configured passive liveness model or ALLOW_UNCONFIGURED_PASSIVE_LIVENESS=true override."
         )
+    if settings.storage_encryption_key == DEFAULT_STORAGE_KEY:
+        raise RuntimeError("STORAGE_ENCRYPTION_KEY must be set to a real value outside development.")
     with SessionLocal() as db:
         if db.bind.dialect.name == "postgresql":
             ext = db.execute(text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")).first()

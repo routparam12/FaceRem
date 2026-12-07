@@ -225,6 +225,11 @@ class FaceEnrollmentViewModelTest {
         override suspend fun createEmployee(employee: NewEmployee): AppResult<Employee> =
             error("Not needed for test")
 
+        override suspend fun updateEmployee(
+            id: String,
+            update: com.facerem.feature.employees.domain.UpdateEmployee,
+        ): AppResult<Employee> = error("Not needed for test")
+
         override suspend fun submitFaceEnrollment(
             employeeId: String,
             frames: Map<FaceQualityEvaluator.HeadPose, ByteArray>,

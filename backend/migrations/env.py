@@ -28,7 +28,8 @@ if config.config_file_name is not None:
 
 # app/config.py is the default source of truth for the URL unless explicitly configured.
 if not config.get_main_option("sqlalchemy.url"):
-    config.set_main_option("sqlalchemy.url", get_settings().database_url)
+    import os
+    config.set_main_option("sqlalchemy.url", os.environ.get("DATABASE_URL") or get_settings().database_url)
 
 target_metadata = Base.metadata
 

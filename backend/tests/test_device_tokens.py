@@ -2,7 +2,8 @@ from datetime import datetime, timezone
 import jwt
 import pytest
 from app.config import get_settings
-from app.security import create_device_access_token, decode_access_token
+from app.models import AttendanceDevice
+from app.security import create_device_access_token, decode_token
 
 
 def test_device_token_default_lifetime():
@@ -10,10 +11,12 @@ def test_device_token_default_lifetime():
     settings = get_settings()
     assert settings.device_token_days == 365
 
-    token = create_device_access_token(
-        device_id="dev-test-12345",
+    dev = AttendanceDevice(
+        id="dev-test-12345",
         organization_id="org-test-uuid",
+        name="Test Kiosk",
     )
+    token = create_device_access_token(dev)
     assert isinstance(token, str)
 
     # Decode without verification to inspect raw claims
@@ -21,7 +24,7 @@ def test_device_token_default_lifetime():
     assert unverified["sub"] == "dev-test-12345"
     assert unverified["org"] == "org-test-uuid"
     assert unverified["role"] == "ATTENDANCE_DEVICE"
-    assert unverified["token_type"] == "device_access"
+    assert unverified["type"] == "device_access"
 
     issued_at = unverified["iat"]
     expires_at = unverified["exp"]
@@ -34,12 +37,14 @@ def test_device_token_default_lifetime():
 
 def test_device_token_signature_verification():
     """Verify device access token validates against system signing secret."""
-    token = create_device_access_token(
-        device_id="dev-test-5678",
+    dev = AttendanceDevice(
+        id="dev-test-5678",
         organization_id="org-test-uuid-2",
+        name="Test Kiosk 2",
     )
-    payload = decode_access_token(token)
+    token = create_device_access_token(dev)
+    payload = decode_token(token, "device_access")
     assert payload is not None
-    assert payload.sub == "dev-test-5678"
-    assert payload.org == "org-test-uuid-2"
-    assert payload.role == "ATTENDANCE_DEVICE"
+    assert payload["sub"] == "dev-test-5678"
+    assert payload["org"] == "org-test-uuid-2"
+    assert payload["role"] == "ATTENDANCE_DEVICE"

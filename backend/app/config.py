@@ -112,10 +112,6 @@ def get_settings() -> Settings:
             )
         if settings.totp_encryption_key == DEFAULT_TOTP_KEY:
             raise RuntimeError("TOTP_ENCRYPTION_KEY must be set to a real value outside development.")
-        if settings.storage_encryption_key == DEFAULT_STORAGE_KEY:
-            raise RuntimeError("STORAGE_ENCRYPTION_KEY must be set to a real value outside development.")
-        if len(settings.storage_encryption_key.encode()) < MIN_SECRET_BYTES:
-            raise RuntimeError(f"STORAGE_ENCRYPTION_KEY must be at least {MIN_SECRET_BYTES} bytes.")
         if not settings.redis_url:
             raise RuntimeError("Production mode requires REDIS_URL to be configured for rate limiting.")
         if len(settings.totp_encryption_key.encode()) < MIN_SECRET_BYTES:
@@ -128,4 +124,8 @@ def get_settings() -> Settings:
             raise RuntimeError(
                 "Production mode requires a configured passive liveness model or ALLOW_UNCONFIGURED_PASSIVE_LIVENESS=true override."
             )
+        if settings.storage_encryption_key == DEFAULT_STORAGE_KEY:
+            raise RuntimeError("STORAGE_ENCRYPTION_KEY must be set to a real value outside development.")
+        if len(settings.storage_encryption_key.encode()) < MIN_SECRET_BYTES:
+            raise RuntimeError(f"STORAGE_ENCRYPTION_KEY must be at least {MIN_SECRET_BYTES} bytes.")
     return settings

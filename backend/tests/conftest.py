@@ -40,12 +40,40 @@ from app.face import get_engine
 from app.rate_limiter import reset_memory_rate_limiter
 
 
+@pytest.fixture(autouse=True, scope="module")
+def module_db_isolation(request):
+    """
+    Ensures that when a test module starts, its custom DB_PATH is activated in os.environ
+    before any module-scoped fixtures (like client or lifespan) run.
+    """
+    module = request.module
+    if module and hasattr(module, "DB_PATH"):
+        db_path = getattr(module, "DB_PATH")
+        os.environ["DATABASE_URL"] = f"sqlite:///{Path(db_path).as_posix()}"
+    elif module and hasattr(module, "DATABASE_URL"):
+        os.environ["DATABASE_URL"] = getattr(module, "DATABASE_URL")
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+    yield
+    get_settings.cache_clear()
+    get_engine.cache_clear()
+
+
 @pytest.fixture(autouse=True)
 def test_isolation_fixture(request):
     """
     Ensures complete isolation between test functions and test files.
     """
     # 1. Reset state before test
+    module = request.module
+    if module and hasattr(module, "DB_PATH"):
+        db_path = getattr(module, "DB_PATH")
+        os.environ["DATABASE_URL"] = f"sqlite:///{Path(db_path).as_posix()}"
+    elif module and hasattr(module, "DATABASE_URL"):
+        os.environ["DATABASE_URL"] = getattr(module, "DATABASE_URL")
+    else:
+        os.environ["DATABASE_URL"] = _session_db_url
+
     get_settings.cache_clear()
     get_engine.cache_clear()
     reset_memory_rate_limiter()

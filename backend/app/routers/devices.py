@@ -252,6 +252,7 @@ def rotate_device_token(
     db.commit()
     return DeviceEnrollResponse(
         device_id=device.id,
+        organization_id=device.organization_id,
         name=device.name,
         mode=device.mode,
         access_token=new_token,

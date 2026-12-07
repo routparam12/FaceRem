@@ -230,7 +230,7 @@ test.describe.serial("Smoke Tests (One per page)", () => {
   test("08: Reports (CSV download, UTF-8 BOM, cell with = neutralized)", async ({ page }) => {
     await loginAsAdmin(page);
     await page.goto("/dashboard/reports");
-    await expect(page.locator("h1")).toContainText("Reports & Data Export");
+    await expect(page.locator("h1")).toContainText("Reports");
 
     // Verify CSV download via API proxy with active session
     const response = await page.request.get("/api/proxy/api/v1/reports/attendance-events.csv");

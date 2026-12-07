@@ -19,7 +19,14 @@ from starlette.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-os.environ["DATABASE_URL"] = os.environ.get("DATABASE_URL", "sqlite:///./test_faceattend.db")
+DB_PATH = Path("./test_phase3.db")
+if DB_PATH.exists():
+    try:
+        DB_PATH.unlink()
+    except Exception:
+        pass
+
+os.environ["DATABASE_URL"] = "sqlite:///./test_phase3.db"
 os.environ["JWT_SECRET"] = "test-secret-that-is-long-enough-for-hs256-abcdef"
 os.environ["FACE_ENGINE"] = "stub"
 os.environ["LIVENESS_MODE"] = "disabled"
@@ -39,7 +46,7 @@ def setup_database_schema():
     from alembic.config import Config
     cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "migrations"))
-    cfg.set_main_option("sqlalchemy.url", os.environ.get("DATABASE_URL", "sqlite:///./test_faceattend.db"))
+    cfg.set_main_option("sqlalchemy.url", "sqlite:///./test_phase3.db")
     command.upgrade(cfg, "head")
 
 
@@ -588,6 +595,7 @@ def test_production_startup_refuses_without_passive_liveness_override(monkeypatc
     monkeypatch.setattr(s, "redis_url", "redis://localhost:6379/0")
     monkeypatch.setattr(s, "face_engine", "insightface")
     monkeypatch.setattr(s, "liveness_mode", "challenge")
+    monkeypatch.setattr(s, "storage_encryption_key", "prod-32-byte-storage-key-secret!")
     monkeypatch.setattr(s, "allow_unconfigured_passive_liveness", False)
 
     mock_redis = MagicMock()
