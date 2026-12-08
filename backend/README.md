@@ -199,18 +199,21 @@ The resulting reference documentation is maintained at [`docs/API.md`](../docs/A
 ## Testing
 
 ```powershell
+# From the repository root:
+cd backend
+
 # 1. Fast Suite (skips heavy ML model downloads and inference):
-& .\backend\.venv\Scripts\python.exe -m pytest backend/tests -m "not slow" -v
+& .\.venv\Scripts\python.exe -m pytest tests -m "not slow" -v
 
 # 2. Full Suite (runs all unit and integration tests):
-& .\backend\.venv\Scripts\python.exe -m pytest backend/tests -v
+& .\.venv\Scripts\python.exe -m pytest tests -v
 
 # 3. Live PostgreSQL Migration Test (requires running Postgres instance):
 $env:POSTGRES_TEST_URL="postgresql+psycopg://postgres:postgres@localhost:5432/facerem_test"
-& .\backend\.venv\Scripts\python.exe -m pytest backend/tests/test_postgres_migration.py -v
+& .\.venv\Scripts\python.exe -m pytest tests/test_postgres_migration.py -v
 ```
 
-* **Test Isolation:** `backend/tests/conftest.py` configures a session-scoped temporary SQLite database. The local development `./faceattend.db` database is never altered by test runs.
+* **Test Isolation:** `backend/tests/conftest.py` sets up a session-scoped temporary SQLite database by default. Some test modules recreate their own `test_*.db` files in the working directory. Run backend tests from `backend/` to keep those files separate from the root-level database used by Playwright.
 * **Windows Sandbox Note:** Starlette's `TestClient` uses an internal asyncio loop that binds to loopback sockets (`127.0.0.1`). If running under an environment that blocks local network loopback, tests must be run with sandbox loopback permitted.
 
 ---

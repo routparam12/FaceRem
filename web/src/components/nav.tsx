@@ -186,7 +186,3 @@ export default function Nav({ me }: { me: Me }) {
     </>
   );
 }
-
-export function ManageGate({ me, children }: { me: Me; children: React.ReactNode }) {
-  return canManagePeople(me.role) ? <>{children}</> : null;
-}
